@@ -1,0 +1,36 @@
+import asyncio
+import sounddevice as sd
+
+class Microphone:
+
+    def __init__(self, sample_rate=16000, channels=1):
+        self.sample_rate = sample_rate
+        self.channels = channels
+
+    async def stream_to_queue(self, audio_queue, duration=5):
+
+        loop = asyncio.get_running_loop()
+
+        def callback(indata, frames, time, status):
+            if status:
+                print(f"[KIT] Microphone warning: {status}")
+
+            audio_bytes = bytes(indata)
+
+            loop.call_soon_threadsafe(
+                audio_queue.put_nowait,
+                audio_bytes
+            )
+
+        print(f"[KIT] Listening for {duration} seconds...")
+
+        with sd.InputStream(
+            samplerate=self.sample_rate,
+            channels=self.channels,
+            dtype="int16",
+            blocksize=1600,
+            callback=callback
+        ):
+            await asyncio.sleep(duration)
+
+        await audio_queue.put(None)
