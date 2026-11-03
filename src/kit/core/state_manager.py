@@ -11,7 +11,7 @@ class StateManager:
             return
 
         print(
-            f"[KIT] {self.current_state.name} "
+            f"[SYSTEM] {self.current_state.name} "
             f"-> {new_state.name}"
         )
 

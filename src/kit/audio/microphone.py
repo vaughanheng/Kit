@@ -7,7 +7,7 @@ class Microphone:
         self.sample_rate = sample_rate
         self.channels = channels
 
-    async def stream_to_queue(self, audio_queue, duration=5):
+    async def stream_to_queue(self, audio_queue):
 
         loop = asyncio.get_running_loop()
 
@@ -22,15 +22,15 @@ class Microphone:
                 audio_bytes
             )
 
-        print(f"[KIT] Listening for {duration} seconds...")
+        print("[KIT] Microphone active.")
 
         with sd.InputStream(
-            samplerate=self.sample_rate,
-            channels=self.channels,
-            dtype="int16",
-            blocksize=1600,
-            callback=callback
+                samplerate=self.sample_rate,
+                channels=self.channels,
+                dtype="int16",
+                blocksize=1600,
+                callback=callback
         ):
-            await asyncio.sleep(duration)
-
-        await audio_queue.put(None)
+            # Keep the microphone open indefinitely.
+            # The task will be cancelled when we want to stop.
+            await asyncio.Event().wait()

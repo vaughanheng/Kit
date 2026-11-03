@@ -7,14 +7,13 @@ from google.genai import types
 
 from kit.audio.playback import AudioPlayback
 from kit.audio.microphone import Microphone
-from kit.core.state_manager import StateManager
 from kit.core.states import State
 
 load_dotenv()
 
 class GeminiLive:
 
-    def __init__(self):
+    def __init__(self, state_manager):
         api_key = os.getenv("GEMINI_API_KEY")
 
         if not api_key:
@@ -25,76 +24,68 @@ class GeminiLive:
         # Gemini Live model
         self.model = "gemini-3.8-live"
 
-        self.state_manager = StateManager()
-
+        self.state_manager = state_manager
 
     async def run(self):
 
-        print("[KIT] Connecting to Gemini Live...")
+        print("[SYSTEM] Connecting to Gemini Live...")
 
         microphone = Microphone()
         playback = AudioPlayback()
 
+        microphone_task = None
+        send_task = None
+
         try:
             async with self.client.aio.live.connect(
-                model=self.model,
-                config=types.LiveConnectConfig(
-                    response_modalities=[types.Modality.AUDIO],
-                    output_audio_transcription=types.AudioTranscriptionConfig(),
-                    system_instruction=(
-                        "You are KIT, a helpful personal AI assistant. "
-                        "Your responses should be conversational and concise. "
-                        "Remember the context of our conversation."
+                    model=self.model,
+                    config=types.LiveConnectConfig(
+                        response_modalities=[types.Modality.AUDIO],
+                        output_audio_transcription=types.AudioTranscriptionConfig(),
+                        system_instruction=(
+                                "You are KIT, a helpful personal AI assistant. "
+                                "Your responses should be conversational and concise. "
+                                "Remember the context of our conversation."
+                        ),
                     ),
-                ),
             ) as session:
 
-                print("[KIT] Connected successfully!")
-                print("[KIT] Continuous conversation started.")
-                print("[KIT] Press CTRL+C to stop.\n")
+                print("[SYSTEM] Connected successfully!")
+                print("[SYSTEM] Press CTRL+C to stop.\n")
 
-                while True:
+                # Create one queue for all microphone audio
+                audio_queue = asyncio.Queue()
 
-                    # KIT starts listening
-                    self.state_manager.set_state(State.LISTENING)
+                # Send microphone audio continuously
+                async def send_audio():
 
-                    audio_queue = asyncio.Queue()
-
-                    async def send_audio():
-
-                        recording_task = asyncio.create_task(
-                            microphone.stream_to_queue(
-                                audio_queue,
-                                duration=5
-                            )
-                        )
-
-                        while True:
-
-                            chunk = await audio_queue.get()
-
-                            if chunk is None:
-                                break
-
-                            await session.send_realtime_input(
-                                audio=types.Blob(
-                                    data=chunk,
-                                    mime_type="audio/pcm;rate=16000"
-                                )
-                            )
-
-                        await recording_task
+                    while True:
+                        chunk = await audio_queue.get()
 
                         await session.send_realtime_input(
-                            audio_stream_end=True
+                            audio=types.Blob(
+                                data=chunk,
+                                mime_type="audio/pcm;rate=16000"
+                            )
                         )
 
-                    send_task = asyncio.create_task(send_audio())
+                # Start the microphone once
+                microphone_task = asyncio.create_task(
+                    microphone.stream_to_queue(audio_queue)
+                )
 
-                    audio_chunks = []
+                # Start the audio sender once
+                send_task = asyncio.create_task(send_audio())
 
-                    print("[KIT] Listening...")
+                audio_chunks = []
+                transcription_started = False
 
+                self.state_manager.set_state(State.LISTENING)
+
+                print("[SYSTEM] Listening...")
+
+                while True:
+                    # Continuously receive responses from Gemini
                     async for response in session.receive():
 
                         content = response.server_content
@@ -104,7 +95,11 @@ class GeminiLive:
 
                         # Collect generated audio
                         if content.model_turn:
+
+                            self.state_manager.set_state(State.THINKING)
+
                             for part in content.model_turn.parts:
+
                                 if part.inline_data:
                                     audio_chunks.append(
                                         part.inline_data.data
@@ -112,6 +107,11 @@ class GeminiLive:
 
                         # Display transcription
                         if content.output_transcription:
+
+                            if not transcription_started:
+                                print("[KIT]: ", end="", flush=True)
+                                transcription_started = True
+
                             print(
                                 content.output_transcription.text,
                                 end="",
@@ -120,38 +120,43 @@ class GeminiLive:
 
                         # Gemini has completed its response
                         if content.turn_complete:
-                            break
 
-                    await send_task
+                            print("\n")
 
-                    print("\n")
+                            if audio_chunks:
+                                self.state_manager.set_state(State.SPEAKING)
 
-                    # KIT is processing the response
-                    self.state_manager.set_state(State.THINKING)
+                                print("[SYSTEM] Speaking...")
 
-                    # KIT starts speaking
-                    if audio_chunks:
+                                playback.play(b"".join(audio_chunks))
 
-                        self.state_manager.set_state(State.SPEAKING)
+                            # Prepare for the next response
+                            audio_chunks = []
+                            transcription_started = False
 
-                        print("[KIT] Speaking...")
+                            self.state_manager.set_state(State.LISTENING)
 
-                        playback.play(b"".join(audio_chunks))
+                            print("[SYSTEM] Listening...")
 
-                    # The next iteration will return KIT to LISTENING
+                    print("[DEBUG] Gemini receive loop has ended.")
 
         except KeyboardInterrupt:
-            print("\n[KIT] Shutting down...")
+            print("\n[SYSTEM] Shutting down...")
 
         finally:
+
+            # Stop background tasks
+            for task in (microphone_task, send_task):
+
+                if task is not None:
+                    task.cancel()
+
+            # Wait for both tasks to finish
+            await asyncio.gather(
+                *(task for task in (microphone_task, send_task) if task is not None),
+                return_exceptions=True
+            )
+
             self.state_manager.set_state(State.RESTING)
+
             await self.client.aio.aclose()
-
-
-async def main():
-    gemini = GeminiLive()
-    await gemini.run()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
