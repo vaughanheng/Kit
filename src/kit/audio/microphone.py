@@ -34,8 +34,6 @@ class Microphone:
                 audio_bytes
             )
 
-        print("[KIT] Microphone active.")
-
         with sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=self.channels,
