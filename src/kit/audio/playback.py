@@ -1,28 +1,34 @@
 import numpy as np
 import sounddevice as sd
 
-
 class AudioPlayback:
 
     def __init__(self, sample_rate=24000):
         self.sample_rate = sample_rate
+        self.stream = None
 
-    def play(self, audio_data: bytes):
+    def start(self):
+        self.stream = sd.OutputStream(
+            samplerate=self.sample_rate,
+            channels=1,
+            dtype='int16'
+        )
 
+        self.stream.start()
+
+    def write(self, audio_data: bytes):
         if not audio_data:
-            print("[KIT] No audio received.")
             return
 
-        # Convert raw PCM bytes into 16-bit audio samples
         audio_array = np.frombuffer(
             audio_data,
             dtype=np.int16
         )
 
-        # Play through the Mac's default output device
-        sd.play(
-            audio_array,
-            samplerate=self.sample_rate
-        )
+        self.stream.write(audio_array)
 
-        sd.wait()
+    def stop(self):
+        if self.stream:
+            self.stream.stop()
+            self.stream.close()
+            self.stream = None

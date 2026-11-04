@@ -1,4 +1,6 @@
 import asyncio
+import threading
+
 import sounddevice as sd
 
 class Microphone:
@@ -6,6 +8,13 @@ class Microphone:
     def __init__(self, sample_rate=16000, channels=1):
         self.sample_rate = sample_rate
         self.channels = channels
+        self.muted = threading.Event()
+
+    def mute(self):
+        self.muted.set()
+
+    def unmute(self):
+        self.muted.clear()
 
     async def stream_to_queue(self, audio_queue):
 
@@ -14,6 +23,9 @@ class Microphone:
         def callback(indata, frames, time, status):
             if status:
                 print(f"[KIT] Microphone warning: {status}")
+
+            if self.muted.is_set():
+                return
 
             audio_bytes = bytes(indata)
 
