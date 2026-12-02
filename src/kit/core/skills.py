@@ -7,6 +7,14 @@ class SkillManager:
         self.skills[name] = {
             'function': function,
             'description': description,
+            'parameters': {"type": "OBJECT", "properties": {}},
+        }
+
+    def register_tool(self, name, function, description, parameters):
+        self.skills[name] = {
+            "function": function,
+            "description": description,
+            "parameters": parameters,
         }
 
     async def execute(self, name, **kwargs):

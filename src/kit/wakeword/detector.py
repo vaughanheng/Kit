@@ -94,3 +94,34 @@ class WakeWordDetector:
                     self.model.reset()
 
                     return True
+
+    def listen_while_alarm(self, stopped_event):
+        """Listen and drive an alarm tone from one duplex audio stream."""
+        frame_size = 1280
+        consecutive_frames = 0
+        frame_index = 0
+        rate = 16000
+        tone_time = np.arange(frame_size, dtype=np.float32) / rate
+        tone = (np.sin(2 * np.pi * 880 * tone_time) * 0.16 * 32767).astype(np.int16)
+        silence = np.zeros(frame_size, dtype=np.int16)
+        self.model.reset()
+        with sd.Stream(samplerate=rate, channels=1, dtype="int16", blocksize=frame_size) as stream:
+            while not stopped_event.is_set():
+                audio, overflowed = stream.read(frame_size)
+                score = self.model.predict(np.squeeze(audio))[self.score_key]
+                if time.monotonic() - self.last_detection_time < self.cooldown_seconds:
+                    consecutive_frames = 0
+                elif score >= self.threshold:
+                    consecutive_frames += 1
+                else:
+                    consecutive_frames = 0
+                if consecutive_frames >= self.confirmation_frames:
+                    self.last_detection_time = time.monotonic()
+                    self.model.reset()
+                    return True
+                # Brief tone followed by a longer quiet interval helps the
+                # detector hear the wake phrase clearly.
+                in_cycle = frame_index % 20
+                stream.write(tone if in_cycle < 6 else silence)
+                frame_index += 1
+        return False

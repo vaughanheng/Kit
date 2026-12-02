@@ -9,88 +9,15 @@ from google.genai import types
 from kit.audio.playback import AudioPlayback
 from kit.audio.microphone import Microphone
 from kit.core.states import State
-from kit.integrations.weather import get_local_weather
+from kit.core.skills import SkillManager
+from kit.skills import register_core_skills
 
 load_dotenv()
 
 
 class GeminiLive:
 
-    MEMORY_TOOLS = [
-        types.FunctionDeclaration(
-            name="remember",
-            description="Save or update a memory about the user.",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "key": {"type": "STRING", "description": "Short memory key."},
-                    "value": {"type": "STRING", "description": "The information to remember."},
-                    "category": {
-                        "type": "STRING",
-                        "enum": ["identity", "preferences", "projects", "relationships", "wishes", "notes"],
-                        "description": "Memory category; defaults to notes.",
-                    },
-                },
-                "required": ["key", "value"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="recall",
-            description="Look up a saved memory by key, optionally within a category.",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "key": {"type": "STRING"},
-                    "category": {
-                        "type": "STRING",
-                        "enum": ["identity", "preferences", "projects", "relationships", "wishes", "notes"],
-                    },
-                },
-                "required": ["key"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="forget",
-            description="Remove a saved memory by key, optionally within a category.",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "key": {"type": "STRING"},
-                    "category": {
-                        "type": "STRING",
-                        "enum": ["identity", "preferences", "projects", "relationships", "wishes", "notes"],
-                    },
-                },
-                "required": ["key"],
-            },
-        ),
-    ]
-
-    SESSION_TOOLS = [
-        types.FunctionDeclaration(
-            name="get_local_weather",
-            description="Get current weather for a location known from the user's saved context or explicitly provided in conversation. Use this when they ask about local weather. Pass the location text.",
-            parameters={
-                "type": "OBJECT",
-                "properties": {"location": {"type": "STRING", "description": "The user's known city, town, or region."}},
-                "required": ["location"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="end_conversation",
-            description=(
-                "End the current voice conversation when the user indicates they "
-                "want to stop, cancel, or disengage. This includes explicit "
-                "goodbyes and phrases such as 'never mind', 'nevermind', "
-                "'leave it', 'forget it', 'that's all', 'I'm done', or 'stop'. "
-                "Do not use this merely because a task is complete if the user "
-                "is continuing the conversation or asks a follow-up."
-            ),
-            parameters={"type": "OBJECT", "properties": {}},
-        ),
-    ]
-
-    def __init__(self, state_manager, memory_manager, greeting="Good evening. How can I help you?"):
+    def __init__(self, state_manager, memory_manager, greeting="Good evening. How can I help you?", notification_scheduler=None):
         api_key = os.getenv("GEMINI_API_KEY")
 
         if not api_key:
@@ -104,6 +31,7 @@ class GeminiLive:
         self.state_manager = state_manager
         self.memory_manager = memory_manager
         self.greeting = greeting
+        self.notification_scheduler = notification_scheduler
 
     async def run(self):
 
@@ -117,6 +45,13 @@ class GeminiLive:
         receive_task = None
         idle_task = None
         greeting_wait_task = None
+        end_requested = asyncio.Event()
+        skills = SkillManager()
+        register_core_skills(skills, self.memory_manager, self.notification_scheduler, end_requested)
+        declarations = [
+            types.FunctionDeclaration(name=name, description=skill["description"], parameters=skill["parameters"])
+            for name, skill in skills.get_skills().items()
+        ]
 
         try:
             async with self.client.aio.live.connect(
@@ -124,13 +59,7 @@ class GeminiLive:
                 config=types.LiveConnectConfig(
                     response_modalities=[types.Modality.AUDIO],
                     max_output_tokens=1024,
-                    tools=[
-                        types.Tool(
-                            function_declarations=(
-                                self.MEMORY_TOOLS + self.SESSION_TOOLS
-                            )
-                        )
-                    ],
+                    tools=[types.Tool(function_declarations=declarations)],
 
                     realtime_input_config=types.RealtimeInputConfig(
                         automatic_activity_detection=(
@@ -211,6 +140,20 @@ class GeminiLive:
                         as the location argument. Do not claim precise current
                         location when it is not available.
 
+                        When asked for a daily briefing, call daily_briefing and
+                        summarize its time, weather, and headlines naturally.
+                        Use change_volume for volume requests. Interpret a
+                        specified amount as percentage points and choose
+                        increase or decrease from the request. If no amount is
+                        specified, omit it so the skill makes one native volume
+                        increment in the requested direction.
+
+                        You can schedule reminders with set_reminder and alarms
+                        with set_alarm. Resolve relative dates and times to an
+                        ISO 8601 local date-time and confirm the requested time
+                        if it is ambiguous. Reminders speak their message when
+                        due. Alarms ring until the wake word is detected.
+
                         You can manage persistent memory with the remember,
                         recall, and forget tools. Save useful, durable facts
                         when the user shares them, use recall when you need to
@@ -250,7 +193,6 @@ class GeminiLive:
 
                 # Signals when Gemini finishes its initial greeting
                 greeting_finished = asyncio.Event()
-                end_requested = asyncio.Event()
 
                 # Send microphone audio continuously
                 async def send_audio():
@@ -280,19 +222,10 @@ class GeminiLive:
                                 function_responses = []
                                 for function_call in response.tool_call.function_calls:
                                     try:
-                                        if function_call.name == "get_local_weather":
-                                            result = await asyncio.to_thread(
-                                                self._run_memory_tool,
-                                                function_call.name,
-                                                function_call.args or {},
-                                                end_requested,
-                                            )
-                                        else:
-                                            result = self._run_memory_tool(
-                                                function_call.name,
-                                                function_call.args or {},
-                                                end_requested,
-                                            )
+                                        result = await asyncio.to_thread(
+                                            skills.get_skills()[function_call.name]["function"],
+                                            **(function_call.args or {}),
+                                        )
                                         response_data = {"result": result}
                                     except Exception as error:
                                         response_data = {"error": str(error)}
@@ -505,35 +438,4 @@ class GeminiLive:
 
             await self.client.aio.aclose()
 
-    def _run_memory_tool(self, name, args, end_requested=None):
-        if name == "get_local_weather":
-            weather = get_local_weather(args.get("location", ""))
-            print(f"[WEATHER]: {weather['location']} · {weather['temperature']}° · {weather['condition']}")
-            return weather
-        if name == "end_conversation":
-            if end_requested is None:
-                raise ValueError("Session end signal is unavailable.")
-            end_requested.set()
-            return {
-                "ending": True,
-                "instruction": "Say only 'Okay.' as your final spoken response, then finish the turn.",
-            }
-        """Run a Gemini memory function and return a JSON-compatible result."""
-        if name == "remember":
-            self.memory_manager.remember(
-                key=args.get("key"),
-                value=args.get("value"),
-                category=args.get("category", "notes"),
-            )
-            return {"saved": True}
-        if name == "recall":
-            value = self.memory_manager.recall(
-                key=args.get("key"), category=args.get("category")
-            )
-            return {"found": value is not None, "value": value}
-        if name == "forget":
-            removed = self.memory_manager.forget(
-                key=args.get("key"), category=args.get("category")
-            )
-            return {"removed": removed}
         raise ValueError(f"Unknown memory function: {name}")

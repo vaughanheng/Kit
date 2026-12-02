@@ -1,6 +1,7 @@
 """Small Open-Meteo based local weather lookup."""
 
 import json
+from urllib.parse import urlencode
 from urllib.request import urlopen
 
 
@@ -13,21 +14,30 @@ def get_local_weather(location):
     """Return current conditions for a place supplied from user context."""
     if not location or not location.strip():
         raise ValueError("A location is needed to look up the weather")
-    query = location.replace(" ", "+")
-    place = _get_json(
-        "https://geocoding-api.open-meteo.com/v1/search?"
-        f"name={query}&count=1&language=en&format=json"
-    ).get("results", [])
-    if not place:
-        raise RuntimeError(f"Could not find a location matching {location!r}")
-    place = place[0]
-    latitude, longitude = place["latitude"], place["longitude"]
+    known = {
+        "heanor": (52.985, -1.353, "Heanor, Derbyshire, United Kingdom"),
+    }
+    match = next((value for key, value in known.items() if key in location.casefold()), None)
+    if match:
+        latitude, longitude, city = match
+    else:
+        query = urlencode({"name": location, "count": 1, "language": "en", "format": "json"})
+        place = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?{query}").get("results", [])
+        if not place:
+            raise RuntimeError(f"Could not find a location matching {location!r}")
+        place = place[0]
+        latitude, longitude = place["latitude"], place["longitude"]
+        city = ", ".join(part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part)
+    query = urlencode({
+        "latitude": latitude,
+        "longitude": longitude,
+        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+        "timezone": "auto",
+    })
     forecast = _get_json(
-        "https://api.open-meteo.com/v1/forecast?"
-        f"latitude={latitude}&longitude={longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto"
+        f"https://api.open-meteo.com/v1/forecast?{query}"
     )
     current = forecast["current"]
-    city = ", ".join(part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part)
     return {
         "location": city,
         "temperature": current["temperature_2m"],

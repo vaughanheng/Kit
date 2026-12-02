@@ -45,6 +45,7 @@ def _refresh_weather(root, footer):
             location = memories.get("identity", {}).get("address", "")
             if not location:
                 raise ValueError("No saved location")
+            root.after(0, lambda: footer.location_value.configure(text=location))
             conditions = get_local_weather(location)
             text = f"{conditions['temperature']}°  {conditions['condition']}"
             root.after(0, lambda: footer.weather_value.configure(text=text))

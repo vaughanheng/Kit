@@ -5,6 +5,7 @@ from kit.audio import microphone
 from kit.core.state_manager import StateManager
 from kit.core.states import State
 from kit.core.memory import MemoryManager
+from kit.core.notifications import NotificationScheduler
 from kit.integrations.gemini_live import GeminiLive
 from kit.wakeword.detector import WakeWordDetector
 
@@ -19,6 +20,7 @@ class AssistantController:
         self.memory_manager = MemoryManager()
         #Initialise wake word detection
         self.wake_word = WakeWordDetector()
+        self.notifications = NotificationScheduler(self.wake_word)
         self.last_greeting_date = None
 
         # Initialise Gemini
@@ -47,6 +49,7 @@ class AssistantController:
             gemini = GeminiLive(
                 state_manager=self.state_manager,
                 memory_manager=self.memory_manager,
+                notification_scheduler=self.notifications,
                 greeting=greeting,
             )
 
