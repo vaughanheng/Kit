@@ -1,6 +1,7 @@
 """Small Open-Meteo based local weather lookup."""
 
 import json
+from datetime import datetime, time as datetime_time, timedelta
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -10,8 +11,8 @@ def _get_json(url):
         return json.loads(response.read().decode("utf-8"))
 
 
-def get_local_weather(location):
-    """Return current conditions for a place supplied from user context."""
+def get_local_weather(location, time=None):
+    """Return current conditions, or an hourly forecast for an optional local time."""
     if not location or not location.strip():
         raise ValueError("A location is needed to look up the weather")
     known = {
@@ -28,25 +29,57 @@ def get_local_weather(location):
         place = place[0]
         latitude, longitude = place["latitude"], place["longitude"]
         city = ", ".join(part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part)
-    query = urlencode({
-        "latitude": latitude,
-        "longitude": longitude,
-        "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
-        "timezone": "auto",
-    })
-    forecast = _get_json(
-        f"https://api.open-meteo.com/v1/forecast?{query}"
-    )
-    current = forecast["current"]
+    fields = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m"
+    if time:
+        requested = _parse_requested_time(time)
+        query = urlencode({"latitude": latitude, "longitude": longitude, "hourly": fields, "forecast_days": 7, "timezone": "auto"})
+        forecast = _get_json(f"https://api.open-meteo.com/v1/forecast?{query}")
+        hourly_times = [datetime.fromisoformat(value) for value in forecast["hourly"]["time"]]
+        if not hourly_times:
+            raise RuntimeError("No hourly forecast is available")
+        index = min(range(len(hourly_times)), key=lambda i: abs(hourly_times[i] - requested))
+        if abs(hourly_times[index] - requested) > timedelta(minutes=59):
+            raise ValueError("That time is outside the available seven-day forecast")
+        hourly = forecast["hourly"]
+        current = {key: values[index] for key, values in hourly.items() if key != "time"}
+        forecast_time = hourly_times[index].isoformat(sep=" ")
+        units = forecast.get("hourly_units", {})
+    else:
+        query = urlencode({"latitude": latitude, "longitude": longitude, "current": fields, "timezone": "auto"})
+        forecast = _get_json(f"https://api.open-meteo.com/v1/forecast?{query}")
+        current = forecast["current"]
+        forecast_time = current.get("time")
+        units = forecast.get("current_units", {})
     return {
         "location": city,
+        "forecast_time": forecast_time,
         "temperature": current["temperature_2m"],
         "feels_like": current["apparent_temperature"],
         "humidity": current["relative_humidity_2m"],
         "wind_speed": current["wind_speed_10m"],
         "condition": _condition(current["weather_code"]),
-        "units": forecast.get("current_units", {}),
+        "units": units,
     }
+
+
+def _parse_requested_time(value):
+    value = value.strip()
+    try:
+        requested = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if requested.tzinfo is not None:
+            requested = requested.astimezone().replace(tzinfo=None)
+        return requested.replace(minute=0, second=0, microsecond=0)
+    except ValueError:
+        pass
+    try:
+        parsed_time = datetime_time.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("Use a local time like 15:00 or an ISO date-time") from error
+    now = datetime.now().astimezone().replace(tzinfo=None)
+    requested = datetime.combine(now.date(), parsed_time)
+    if requested < now:
+        requested += timedelta(days=1)
+    return requested.replace(minute=0, second=0, microsecond=0)
 
 
 def _condition(code):

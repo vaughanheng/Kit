@@ -3,11 +3,9 @@
 import asyncio
 import json
 import queue
-import sys
 import threading
 import time
 import tkinter as tk
-from types import SimpleNamespace
 from pathlib import Path
 from tkinter.scrolledtext import ScrolledText
 
@@ -16,9 +14,11 @@ from kit.dashboard import BG, CYAN, MUTED, animate_core, memory_panel, panel, st
 from kit.integrations.weather import get_local_weather
 
 
-def _run_assistant(controller_holder):
+def _run_assistant(controller_holder, transcript_queue):
     try:
-        controller = AssistantController()
+        controller = AssistantController(
+            transcript_callback=lambda speaker, text: transcript_queue.put((speaker, text))
+        )
         controller_holder["controller"] = controller
         asyncio.run(controller.run())
     except asyncio.CancelledError:
@@ -54,35 +54,17 @@ def _refresh_weather(root, footer):
             root.after(0, lambda: footer.weather_value.configure(text="Weather unavailable"))
             root.after(0, lambda: footer.location_value.configure(text="Location unavailable"))
     threading.Thread(target=fetch, daemon=True).start()
+    root.after(15 * 60 * 1000, _refresh_weather, root, footer)
 
 
-def _drain_output(root, output, output_queue, parser):
+def _drain_transcript(root, output, transcript_queue):
     while True:
         try:
-            text = output_queue.get_nowait()
+            speaker, text = transcript_queue.get_nowait()
         except queue.Empty:
             break
-        parser["buffer"] += text
-        while "\n" in parser["buffer"]:
-            line, parser["buffer"] = parser["buffer"].split("\n", 1)
-            line = line.strip()
-            if line.startswith("[YOU]:"):
-                _append_transcript(output, "YOU", line.partition(":")[2])
-            elif line.startswith("[KIT]:"):
-                parser["speaker"] = "KIT"
-                parser["speech"] = line.partition(":")[2].strip()
-            elif parser.get("speaker") == "KIT" and not line.startswith("["):
-                if line:
-                    parser["speech"] += " " + line
-                else:
-                    _append_transcript(output, "KIT", parser.get("speech", ""))
-                    parser["speaker"] = None
-                    parser["speech"] = ""
-            elif line.startswith("["):
-                # System, state, warning, and diagnostic output never belongs
-                # in the live conversation transcript.
-                continue
-    root.after(50, _drain_output, root, output, output_queue, parser)
+        _append_transcript(output, "YOU" if speaker == "you" else "KIT", text)
+    root.after(50, _drain_transcript, root, output, transcript_queue)
 
 
 def run_ui():
@@ -134,16 +116,10 @@ def run_ui():
     footer.grid(row=2, column=0, columnspan=3, sticky="w", padx=14, pady=(0, 10))
     _refresh_weather(root, footer)
 
-    output_queue = queue.Queue()
-    def write_output(text):
-        output_queue.put(text)
-        return len(text)
-
-    stream = SimpleNamespace(write=write_output, flush=lambda: None)
-    sys.stdout = sys.stderr = stream
+    transcript_queue = queue.Queue()
     controller_holder = {}
-    threading.Thread(target=_run_assistant, args=(controller_holder,), daemon=True).start()
-    root.after(50, _drain_output, root, output, output_queue, {"buffer": "", "speaker": None, "speech": ""})
+    threading.Thread(target=_run_assistant, args=(controller_holder, transcript_queue), daemon=True).start()
+    root.after(50, _drain_transcript, root, output, transcript_queue)
     root.after(40, animate_core, root, canvas, controller_holder, time.monotonic())
     root.after(0, update_clock, root, date_label, time_label)
     root.mainloop()

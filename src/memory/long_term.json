@@ -4,7 +4,9 @@
         "univeristy": "University of Sheffield",
         "degree": "Computer Science",
         "address": "Heanor, Derbyshire",
-        "postcode_prefix": "DE75"
+        "postcode_prefix": "DE75",
+        "email_address": "vaughanh71@gmail.com",
+        "phone_number": "07471679285"
     },
     "preferences": {
         "languages": "English (British English)",

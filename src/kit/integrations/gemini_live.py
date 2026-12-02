@@ -17,7 +17,7 @@ load_dotenv()
 
 class GeminiLive:
 
-    def __init__(self, state_manager, memory_manager, greeting="Good evening. How can I help you?", notification_scheduler=None):
+    def __init__(self, state_manager, memory_manager, greeting="Good evening. How can I help you?", notification_scheduler=None, transcript_callback=None):
         api_key = os.getenv("GEMINI_API_KEY")
 
         if not api_key:
@@ -32,6 +32,7 @@ class GeminiLive:
         self.memory_manager = memory_manager
         self.greeting = greeting
         self.notification_scheduler = notification_scheduler
+        self.transcript_callback = transcript_callback
 
     async def run(self):
 
@@ -134,11 +135,12 @@ class GeminiLive:
                         instructions. If information is missing, ask the user
                         rather than inventing it.
 
-                        Use get_local_weather whenever the user asks about the
-                        current weather near them. Pass the user's known town
-                        or region from saved memories (or from the conversation)
-                        as the location argument. Do not claim precise current
-                        location when it is not available.
+                        Use get_local_weather whenever the user asks about
+                        weather at the user's saved location. The location is
+                        supplied automatically. For a requested time, pass
+                        `time` as HH:MM or an ISO 8601 local date-time. Omit
+                        `time` for current weather. Clearly mention the
+                        forecast time in your answer.
 
                         When asked for a daily briefing, call daily_briefing and
                         summarize its time, weather, and headlines naturally.
@@ -189,7 +191,7 @@ class GeminiLive:
                 loop = asyncio.get_running_loop()
                 last_activity = loop.time()
 
-                transcription_started = False
+                output_transcript = []
 
                 # Signals when Gemini finishes its initial greeting
                 greeting_finished = asyncio.Event()
@@ -212,7 +214,7 @@ class GeminiLive:
                 # Receive and process Gemini responses
                 async def receive_responses():
 
-                    nonlocal last_activity, transcription_started
+                    nonlocal last_activity, output_transcript
 
                     while True:
 
@@ -248,6 +250,13 @@ class GeminiLive:
                             if content is None:
                                 continue
 
+                            if getattr(content, "interrupted", False):
+                                if playback.stream is not None:
+                                    playback.stop()
+                                    microphone.unmute()
+                                output_transcript.clear()
+                                self.state_manager.set_state(State.LISTENING)
+
                             # Detect incoming user speech
                             if content.interim_input_transcription:
                                 if content.interim_input_transcription.text:
@@ -261,7 +270,8 @@ class GeminiLive:
                                 transcript = (content.input_transcription.text or "").strip()
                                 if transcript.casefold() == "service":
                                     transcript = "[unclear speech; transcribed as 'service']"
-                                print(f"[YOU]: {transcript}")
+                                if transcript and self.transcript_callback:
+                                    self.transcript_callback("you", transcript)
 
                                 self.state_manager.set_state(State.THINKING)
 
@@ -290,31 +300,23 @@ class GeminiLive:
 
                                         playback.write(part.inline_data.data)
 
-                            # Display KIT's transcription
+                            # Collect KIT's spoken text for the live transcript.
                             if content.output_transcription:
-
-                                if not transcription_started:
-                                    print("[KIT]: ", end="", flush=True)
-                                    transcription_started = True
-
-                                print(
-                                    content.output_transcription.text,
-                                    end="",
-                                    flush=True
-                                )
+                                output_transcript.append(content.output_transcription.text or "")
 
                             # KIT has finished responding
                             if content.turn_complete:
 
                                 greeting_finished.set()
 
-                                print()
+                                spoken_text = "".join(output_transcript).strip()
+                                if spoken_text and self.transcript_callback:
+                                    self.transcript_callback("kit", spoken_text)
+                                output_transcript.clear()
 
                                 if playback.stream is not None:
                                     playback.stop()
                                     microphone.unmute()
-
-                                transcription_started = False
 
                                 # Start a fresh inactivity countdown
                                 last_activity = loop.time()
@@ -322,6 +324,7 @@ class GeminiLive:
                                 if end_requested.is_set():
                                     self.state_manager.set_state(State.RESTING)
                                     return
+                                self.state_manager.set_state(State.LISTENING)
 
                 # Monitor inactivity separately
                 async def monitor_inactivity():
@@ -438,4 +441,3 @@ class GeminiLive:
 
             await self.client.aio.aclose()
 
-        raise ValueError(f"Unknown memory function: {name}")

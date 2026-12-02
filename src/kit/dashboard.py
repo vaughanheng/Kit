@@ -77,7 +77,17 @@ def animate_core(root, canvas, controller_holder, started_at):
     width, height = canvas.winfo_width(), canvas.winfo_height()
     cx, cy = width / 2, height / 2
     controller = controller_holder.get("controller")
-    speaking = controller is not None and controller.state_manager.get_state() == State.SPEAKING
+    state = controller.state_manager.get_state() if controller is not None else State.RESTING
+    speaking = state == State.SPEAKING
+    state_labels = {
+        State.RESTING: "STANDBY",
+        State.LISTENING: "LISTENING",
+        State.THINKING: "THINKING",
+        State.SPEAKING: "SPEAKING",
+        State.INTERRUPTED: "INTERRUPTED",
+        State.EXECUTING_SKILL: "WORKING",
+        State.ERROR: "ERROR",
+    }
     phase = time.monotonic() - started_at
     pulse = (1 + math.sin(phase * (5 if speaking else 1.2))) / 2
     radius = min(width, height) * (0.16 + (0.035 * pulse if speaking else 0))
@@ -86,7 +96,7 @@ def animate_core(root, canvas, controller_holder, started_at):
         canvas.create_oval(cx-radius-expansion, cy-radius-expansion, cx+radius+expansion, cy+radius+expansion, outline=color, width=2 if ring == 0 else 1)
     canvas.create_oval(cx-radius*.76, cy-radius*.76, cx+radius*.76, cy+radius*.76, fill="#071a36", outline=CYAN, width=2)
     canvas.create_text(cx, cy, text="KIT", fill="#d8f8ff", font=("Helvetica", max(18, int(radius*.30)), "bold"))
-    canvas.create_text(cx, cy+radius+46, text="SPEAKING" if speaking else "STANDBY", fill="#62baff", font=("Helvetica", 11, "bold"))
+    canvas.create_text(cx, cy+radius+46, text=state_labels.get(state, "STANDBY"), fill="#62baff", font=("Helvetica", 11, "bold"))
     root.after(40, animate_core, root, canvas, controller_holder, started_at)
 
 

@@ -13,7 +13,7 @@ from kit.wakeword.detector import WakeWordDetector
 
 class AssistantController:
 
-    def __init__(self):
+    def __init__(self, transcript_callback=None):
 
         # Manage KIT's overall state
         self.state_manager = StateManager()
@@ -24,12 +24,9 @@ class AssistantController:
         self.notifications = NotificationScheduler(self.wake_word)
         self.presence = PresenceMonitor()
         self.last_greeting_date = None
+        self.transcript_callback = transcript_callback
 
         # Initialise Gemini
-        self.gemini = GeminiLive(
-            state_manager=self.state_manager,
-            memory_manager=self.memory_manager
-        )
 
     def is_user_home(self):
         """Check for the user's iPhone on the local Wi-Fi network."""
@@ -51,7 +48,7 @@ class AssistantController:
                     await asyncio.to_thread(self.wake_word.listen)
                     break
                 except Exception as error:
-                    print(f"[WAKEWORD] Microphone listener stopped: {error}. Retrying.")
+                    print(f"[WAKEWORD] Listener error: {error}. Restarting microphone.")
                     self.wake_word.model.reset()
                     await asyncio.sleep(2)
 
@@ -68,10 +65,17 @@ class AssistantController:
                 state_manager=self.state_manager,
                 memory_manager=self.memory_manager,
                 notification_scheduler=self.notifications,
+                transcript_callback=self.transcript_callback,
                 greeting=greeting,
             )
 
-            await gemini.run()
+            try:
+                await gemini.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                print(f"[SESSION] Gemini session ended unexpectedly: {error}. Returning to wake-word listening.")
+                self.wake_word.model.reset()
 
             # Let the ending speech and any buffered microphone audio pass
             # before wake-word detection resumes.
