@@ -1,15 +1,9 @@
-import asyncio
+from kit.ui import run_ui
 
-from kit.core.controller import AssistantController
 
-async def main():
+def main():
+    run_ui()
 
-    controller = AssistantController()
-
-    try:
-        await controller.run()
-    except asyncio.CancelledError:
-        print("[SYSTEM]: Shutting down...")
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
