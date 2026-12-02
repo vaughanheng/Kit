@@ -12,3 +12,5 @@ wheels/
 .env.*
 !.env.example
 memory/long_term.json
+credentials/gmail_oauth_client.json
+.local/gmail_token.json

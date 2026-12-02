@@ -136,14 +136,67 @@ class GeminiLive:
                         rather than inventing it.
 
                         Use get_local_weather whenever the user asks about
-                        weather at the user's saved location. The location is
-                        supplied automatically. For a requested time, pass
-                        `time` as HH:MM or an ISO 8601 local date-time. Omit
-                        `time` for current weather. Clearly mention the
-                        forecast time in your answer.
+                        weather. If they name a city, pass it as
+                        `location_override`; otherwise omit it to use their
+                        saved location. For a requested time, pass `time` as
+                        24-hour HH:MM or ISO 8601 local date-time, interpreting
+                        phrases such as "8 tonight" in the requested city's
+                        local time. Omit `time` for current weather. Clearly
+                        mention the location and forecast time in your answer.
 
                         When asked for a daily briefing, call daily_briefing and
-                        summarize its time, weather, and headlines naturally.
+                        summarize its time, weather, headlines, and only the
+                        emails that appear important from their sender, subject,
+                        and content. Briefly state why each email matters and
+                        mention deadlines or actions. Do not read all email
+                        contents aloud. If Gmail is not configured, explain the
+                        setup requirement without pretending emails were checked.
+                        When the user asks whether they have urgent or important
+                        email, call check_urgent_emails. Assess subjects and
+                        message content for deadlines, security alerts, and
+                        requests needing prompt action. Report only messages
+                        that warrant attention; say clearly if none do.
+                        When asked how many unread emails there are, call
+                        check_unread_email_count. This count does not inspect
+                        message contents.
+                        When the user asks what is on their Apple calendar,
+                        call read_apple_calendar. If they specify a date range,
+                        pass inclusive YYYY-MM-DD start_date and end_date; if
+                        not, read today's events. The result includes
+                        calendars_searched; use it to say which calendars were
+                        checked. If the user specifically asks about recurring
+                        events without a range, search from today through the
+                        next 12 months and set include_recurring_series true.
+                        Summarize recurring_series once by calendar and title,
+                        interpreting recurrence_rule in plain language. If
+                        a calendar the user names is missing from
+                        calendars_searched, say it was not found in iCloud.
+                        When the user asks to add or create a calendar event,
+                        call create_calendar_event with its title, local start,
+                        and end. Resolve relative dates and times using the
+                        user's local timezone. Ask for any missing or ambiguous
+                        details before creating the event. For all-day events,
+                        use YYYY-MM-DD dates and make end the exclusive next
+                        date. Use the Home calendar unless the user requests a
+                        different calendar by name. Confirm creation only after
+                        the tool succeeds.
+                        To edit or delete an event, first call
+                        read_apple_calendar for the relevant date range unless
+                        the event_id is already known from this conversation.
+                        Match by title and date; if more than one event could
+                        match, ask which one. Use update_calendar_event for
+                        edits and delete_calendar_event only when the user
+                        clearly asks to remove the selected event. Repeating
+                        events require scope clarification: single-occurrence
+                        edits or deletion are unsupported, but the full series
+                        can be changed or deleted. Set apply_to_series or
+                        delete_series true only when the user explicitly
+                        requests the whole series. Confirm changes only after
+                        the tool succeeds.
+                        If a calendar operation returns HTTP 403, explain that
+                        iCloud denied access or writing and include its reason;
+                        do not call it a bad password. HTTP 401 means the
+                        account credentials were rejected.
                         Use change_volume for volume requests. Interpret a
                         specified amount as percentage points and choose
                         increase or decrease from the request. If no amount is
@@ -211,6 +264,65 @@ class GeminiLive:
                             )
                         )
 
+                async def execute_skill(function_name, arguments):
+                    slow_skills = {
+                        "daily_briefing": "One moment, Sir. I'm putting your briefing together.",
+                        "check_urgent_emails": "One moment, Sir. I'm checking your emails.",
+                        "check_unread_email_count": "One moment, Sir. I'm checking your unread email count.",
+                        "get_local_weather": "One moment, Sir. I'm checking the weather.",
+                    }
+                    function = skills.get_skills()[function_name]["function"]
+                    if function_name not in slow_skills:
+                        return await asyncio.to_thread(function, **arguments)
+
+                    async def announce(message):
+                        microphone.mute()
+                        self.state_manager.set_state(State.SPEAKING)
+                        playback.start()
+                        try:
+                            async with self.client.aio.live.connect(
+                                model=self.model,
+                                config=types.LiveConnectConfig(
+                                    response_modalities=[types.Modality.AUDIO],
+                                    speech_config=types.SpeechConfig(language_code="en-GB"),
+                                    system_instruction="Say the supplied sentence exactly once. Do not add any other words.",
+                                ),
+                            ) as status_session:
+                                async def receive_status_audio():
+                                    async for status_response in status_session.receive():
+                                        status_content = status_response.server_content
+                                        if status_content and status_content.model_turn:
+                                            for status_part in status_content.model_turn.parts:
+                                                if status_part.inline_data:
+                                                    playback.write(status_part.inline_data.data)
+                                        if status_content and status_content.turn_complete:
+                                            return
+
+                                receiver = asyncio.create_task(receive_status_audio())
+                                await status_session.send_client_content(
+                                    turns=types.Content(
+                                        role="user",
+                                        parts=[types.Part(text=f'Say exactly: "{message}"')],
+                                    ),
+                                    turn_complete=True,
+                                )
+                                await asyncio.wait_for(receiver, timeout=20)
+                        except Exception as error:
+                            print(f"[SYSTEM] Could not speak progress update: {error}")
+                        finally:
+                            if playback.stream is not None:
+                                playback.stop()
+                            microphone.unmute()
+                            self.state_manager.set_state(State.THINKING)
+
+                    await announce(slow_skills[function_name])
+                    task = asyncio.create_task(asyncio.to_thread(function, **arguments))
+                    while True:
+                        try:
+                            return await asyncio.wait_for(asyncio.shield(task), timeout=20)
+                        except asyncio.TimeoutError:
+                            await announce("I'm still working on that, Sir.")
+
                 # Receive and process Gemini responses
                 async def receive_responses():
 
@@ -224,9 +336,9 @@ class GeminiLive:
                                 function_responses = []
                                 for function_call in response.tool_call.function_calls:
                                     try:
-                                        result = await asyncio.to_thread(
-                                            skills.get_skills()[function_call.name]["function"],
-                                            **(function_call.args or {}),
+                                        result = await execute_skill(
+                                            function_call.name,
+                                            function_call.args or {},
                                         )
                                         response_data = {"result": result}
                                     except Exception as error:

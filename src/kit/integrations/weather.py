@@ -4,6 +4,7 @@ import json
 from datetime import datetime, time as datetime_time, timedelta
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from zoneinfo import ZoneInfo
 
 
 def _get_json(url):
@@ -31,9 +32,13 @@ def get_local_weather(location, time=None):
         city = ", ".join(part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part)
     fields = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m"
     if time:
-        requested = _parse_requested_time(time)
-        query = urlencode({"latitude": latitude, "longitude": longitude, "hourly": fields, "forecast_days": 7, "timezone": "auto"})
+        query = urlencode({"latitude": latitude, "longitude": longitude, "hourly": fields, "current": "temperature_2m", "forecast_days": 7, "timezone": "auto"})
         forecast = _get_json(f"https://api.open-meteo.com/v1/forecast?{query}")
+        requested = _parse_requested_time(
+            time,
+            local_now=forecast.get("current", {}).get("time"),
+            timezone_name=forecast.get("timezone"),
+        )
         hourly_times = [datetime.fromisoformat(value) for value in forecast["hourly"]["time"]]
         if not hourly_times:
             raise RuntimeError("No hourly forecast is available")
@@ -62,12 +67,12 @@ def get_local_weather(location, time=None):
     }
 
 
-def _parse_requested_time(value):
+def _parse_requested_time(value, local_now=None, timezone_name=None):
     value = value.strip()
     try:
         requested = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if requested.tzinfo is not None:
-            requested = requested.astimezone().replace(tzinfo=None)
+            requested = requested.astimezone(ZoneInfo(timezone_name)).replace(tzinfo=None) if timezone_name else requested.astimezone().replace(tzinfo=None)
         return requested.replace(minute=0, second=0, microsecond=0)
     except ValueError:
         pass
@@ -75,7 +80,7 @@ def _parse_requested_time(value):
         parsed_time = datetime_time.fromisoformat(value)
     except ValueError as error:
         raise ValueError("Use a local time like 15:00 or an ISO date-time") from error
-    now = datetime.now().astimezone().replace(tzinfo=None)
+    now = datetime.fromisoformat(local_now) if local_now else datetime.now().astimezone().replace(tzinfo=None)
     requested = datetime.combine(now.date(), parsed_time)
     if requested < now:
         requested += timedelta(days=1)
