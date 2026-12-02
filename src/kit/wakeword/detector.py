@@ -35,65 +35,36 @@ class WakeWordDetector:
 
         # openWakeWord processes 1280 samples at 16 kHz (80 ms).
         frame_size = 1280
-
-        with sd.InputStream(
-            samplerate=16000,
-            channels=1,
-            dtype="int16",
-            blocksize=frame_size
-        ) as microphone:
-
+        # Periodically reopen CoreAudio's device stream. Some macOS input
+        # devices stop delivering useful frames after long idle periods.
+        while True:
             consecutive_frames = 0
-
-            while True:
-
-                # Capture one audio frame.
-                audio, overflowed = microphone.read(frame_size)
-
-                if overflowed:
-                    print("[WAKEWORD] Audio buffer overflow.")
-
-                # Convert audio into the format expected by openWakeWord.
-                audio = np.squeeze(audio)
-
-                # Run wake-word detection.
-                predictions = self.model.predict(audio)
-
-                # Retrieve the model's confidence score.
-                score = predictions[self.score_key]
-
-                cooldown_complete = (
-                    time.monotonic() - self.last_detection_time
-                    >= self.cooldown_seconds
-                )
-
-                # Display microphone activity and confidence periodically.
-                if not hasattr(self, "frame_count"):
-                    self.frame_count = 0
-
-                self.frame_count += 1
-
-                if self.frame_count % 10 == 0:
-                    volume = np.sqrt(np.mean(audio.astype(np.float32) ** 2))
-
-
-                # Require a stable detection and suppress repeated triggers
-                # immediately after a session ends.
-                if not cooldown_complete:
-                    consecutive_frames = 0
-                elif score >= self.threshold:
-                    consecutive_frames += 1
-                else:
-                    consecutive_frames = 0
-
-                if (
-                    cooldown_complete
-                    and consecutive_frames >= self.confirmation_frames
-                ):
-                    self.last_detection_time = time.monotonic()
-                    self.model.reset()
-
-                    return True
+            opened_at = time.monotonic()
+            with sd.InputStream(
+                samplerate=16000,
+                channels=1,
+                dtype="int16",
+                blocksize=frame_size,
+            ) as microphone:
+                while time.monotonic() - opened_at < 300:
+                    audio, overflowed = microphone.read(frame_size)
+                    if overflowed:
+                        print("[WAKEWORD] Audio buffer overflow.")
+                    audio = np.squeeze(audio)
+                    predictions = self.model.predict(audio)
+                    score = predictions[self.score_key]
+                    cooldown_complete = time.monotonic() - self.last_detection_time >= self.cooldown_seconds
+                    if not cooldown_complete:
+                        consecutive_frames = 0
+                    elif score >= self.threshold:
+                        consecutive_frames += 1
+                    else:
+                        consecutive_frames = 0
+                    if cooldown_complete and consecutive_frames >= self.confirmation_frames:
+                        self.last_detection_time = time.monotonic()
+                        self.model.reset()
+                        return True
+            self.model.reset()
 
     def listen_while_alarm(self, stopped_event):
         """Listen and drive an alarm tone from one duplex audio stream."""

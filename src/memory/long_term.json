@@ -2,13 +2,27 @@
     "identity": {
         "name": "Vaughan",
         "univeristy": "University of Sheffield",
-        "degree": "Computer Science"
+        "degree": "Computer Science",
+        "address": "Heanor, Derbyshire",
+        "postcode_prefix": "DE75"
     },
     "preferences": {
-        "languages": "English (British English)"
+        "languages": "English (British English)",
+        "weather_location_reference": "home"
     },
     "projects": {},
-    "relationships": {},
+    "relationships": {
+        "brother": "Jude",
+        "mum": "Jayne",
+        "dad": "Ben",
+        "foster sister": "Aurora (Rory)",
+        "foster brother": "McKeon",
+        "sister": "Tobi, 27, currently living in Australia"
+    },
     "wishes": {},
-    "notes": {}
+    "notes": {
+        "dog_bella": "Black dachshund",
+        "dog_roxy": "Middle-aged dog",
+        "dog_violet": "Brown dachshund"
+    }
 }
